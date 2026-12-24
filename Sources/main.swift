@@ -22,6 +22,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func tune() { tuning.size(!on("show") && store.double(forKey: "pointerSize") != 100 ? store.double(forKey: "pointerSize") : nil); tuning.speed(percent: speed) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        replaceOthers()
         store.register(defaults: ["show": true, "size": 100.0, "pointerSize": 100.0, "coat": "black", "yarn": false, "sound": false, "hide": true, "spot": true])
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "The cat follows the pointer")
         glass = Glass(stage); win.contentView = glass; stage.over = { [weak self] in self?.win.ignoresMouseEvents = !$0 }
@@ -35,8 +36,26 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] { nc.addObserver(self, selector: #selector(refresh), name: name, object: nil) }
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        if !on("asked"), Bundle.main.bundlePath.contains("/Applications/") { store.set(true, forKey: "asked"); try? SMAppService.mainApp.register() } // starts with the Mac; the menu turns it off
-        refresh(); debug()
+        refresh(); if !on("welcomed"), env["CATCURSOR_DEBUG"] == nil { greet(installed: Bundle.main.bundlePath.contains("/Applications/")) }; debug()
+    }
+    /// Opening the app again, say from Launchpad, shows its menu: there is no window or Dock icon to come back to.
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows v: Bool) -> Bool { if welcome == nil { DispatchQueue.main.async { [weak self] in self?.item.button?.performClick(nil) } } else { welcome?.show() }; return false }
+    /// Two copies would mean two cats: the newest one stays.
+    func replaceOthers() {
+        guard let id = Bundle.main.bundleIdentifier else { return }; let others = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.processIdentifier != getpid() }; others.forEach { $0.terminate() }
+        let end = Date() + 2; while Date() < end, others.contains(where: { !$0.isTerminated }) { RunLoop.main.run(until: Date() + 0.05) }
+    }
+    var welcome: Welcome?
+    func greet(installed: Bool) {
+        let gone = { [weak self] in DispatchQueue.main.async { self?.welcome = nil } }
+        if !installed { // opened straight from the disk image or Downloads
+            welcome = Welcome(title: "Move Cat Cursor to Applications", text: "Drag Cat Cursor into your Applications folder, then open it from there. That way it can start with your Mac.", choices: [.init(title: "Quit") { NSApp.terminate(nil) }, .init(title: "Use It Here") {}], done: gone)
+        } else {
+            let seen = { [weak self] in self?.store.set(true, forKey: "welcomed"); gone() }, text = "Click the cat at the top right of your screen to change its size, colour and sounds. It needs no permissions."
+            if SMAppService.mainApp.status == .enabled { welcome = Welcome(title: "Cat Cursor is in your menu bar", text: text + "\n\nIt already starts when you log in.", choices: [.init(title: "Got It") {}], done: seen) }
+            else { welcome = Welcome(title: "Cat Cursor is in your menu bar", text: text + "\n\nShould it start by itself when you log in?", choices: [.init(title: "Start at Login") { [weak self] in self?.login() }, .init(title: "Not Now") {}], done: seen) }
+        }
+        welcome?.show()
     }
     func applicationWillTerminate(_ n: Notification) { pointer.show(); tuning.restore() }
 
@@ -186,9 +205,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: checks. Only when started with CATCURSOR_DEBUG=<folder>: writes what the cat is doing, and a picture, to that folder.
-    func picture(_ f: String, small: Bool = false) {
+    func picture(_ f: String, small: Bool = false, of w0: NSWindow? = nil) {
         typealias Shot = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>? // our own window needs no permission
-        guard let f0 = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"), let i = unsafeBitCast(f0, to: Shot.self)(small ? CGRect(x: win.frame.midX - 110, y: win.frame.midY - 130, width: 220, height: 220) : .null, 8, UInt32(win.windowNumber), 1)?.takeRetainedValue() else { return }
+        guard let f0 = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"), let i = unsafeBitCast(f0, to: Shot.self)(small ? CGRect(x: win.frame.midX - 110, y: win.frame.midY - 130, width: 220, height: 220) : .null, 8, UInt32((w0 ?? win).windowNumber), 1)?.takeRetainedValue() else { return }
         let w = i.width, h = i.height; guard let o = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
         let r = CGRect(x: 0, y: 0, width: w, height: h); o.setFillColor(rgb(0x7AA7D8)); o.fill(r); o.draw(i, in: r); if let m = o.makeImage() { try? NSBitmapImageRep(cgImage: m).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: f)) }
     }
@@ -205,10 +224,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuNeedsUpdate(item.menu!); try? item.menu!.items.map { "\($0.state == .on ? "[x]" : "[ ]") \($0.isSeparatorItem ? "---" : $0.title)" }.joined(separator: "\n").write(toFile: d + "/menu.txt", atomically: true, encoding: .utf8)
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
             let n = i; i += 1; let s = n < steps.count ? steps[n] : "-"
-            if let c = ["S": slider, "V": pace][String(s.prefix(1))] { c?.set(Double(s.dropFirst())!) } else if s.hasPrefix("D") || s.hasPrefix("P") { let q = s.dropFirst().split(separator: ":").map { Double($0)! }; dragTest(s.hasPrefix("D"), q[0], q[1], d) } else if s == "RESET" { resetSize() } else if s.hasPrefix("+") { store.set(!on(String(s.dropFirst())), forKey: String(s.dropFirst())); refresh() } else if s == "GO" || s == "BACK" { away = s == "GO"; wake(); for k in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 + Double(k) * 0.04) { [self] in picture(d + "/\(s)\(k).png", small: true) } } } else if s == "TRACE" { trace(d) } else if s == "REVEAL" { for k in 0..<70 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 0.08) { CGDisplayShowCursor(CGMainDisplayID()) } } } else if s != "-" { stage.perform(s); wake() }
+            if let c = ["S": slider, "V": pace][String(s.prefix(1))] { c?.set(Double(s.dropFirst())!) } else if s.hasPrefix("D") || s.hasPrefix("P") { let q = s.dropFirst().split(separator: ":").map { Double($0)! }; dragTest(s.hasPrefix("D"), q[0], q[1], d) } else if s == "RESET" { resetSize() } else if s.hasPrefix("+") { store.set(!on(String(s.dropFirst())), forKey: String(s.dropFirst())); refresh() } else if s == "GO" || s == "BACK" { away = s == "GO"; wake(); for k in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 + Double(k) * 0.04) { [self] in picture(d + "/\(s)\(k).png", small: true) } } } else if s.hasPrefix("HELLO") { greet(installed: s != "HELLO0"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in if let w = welcome?.win { picture(d + "/\(s).png", of: w) } } }
+            else if s.hasPrefix("BUTTON") { welcome?.buttons[Int(s.dropFirst(6))!].performClick(nil) } else if s == "LOGIN" { login() } else if s == "TRACE" { trace(d) } else if s == "REVEAL" { for k in 0..<70 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 0.08) { CGDisplayShowCursor(CGMainDisplayID()) } } } else if s != "-" { stage.perform(s); wake() }
             guard n <= steps.count || env["CATCURSOR_QUIET"] != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
-                let line = "\(n) \(s) \(sizeKey)=\(store.double(forKey: sizeKey)) pointerScale=\(tuning.scale) speeds=\(tuning.speeds) arrow=\(pointer.isArrow) visible=\(pointer.isVisible) covered=\(covered()) paused=\(link?.isPaused ?? true) \(stage.info)\n"
+                let line = "\(n) \(s) \(sizeKey)=\(store.double(forKey: sizeKey)) pointerScale=\(tuning.scale) speeds=\(tuning.speeds) arrow=\(pointer.isArrow) visible=\(pointer.isVisible) covered=\(covered()) paused=\(link?.isPaused ?? true) login=\(SMAppService.mainApp.status == .enabled) welcomed=\(on("welcomed")) window=\(welcome != nil) \(stage.info)\n"
                 let u = URL(fileURLWithPath: d + "/log.txt"); if let h = try? FileHandle(forWritingTo: u) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!) } else { try? line.write(to: u, atomically: true, encoding: .utf8) }
                 if env["CATCURSOR_QUIET"] == nil { picture(d + "/\(n).png") }
             }
