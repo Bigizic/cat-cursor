@@ -11,6 +11,7 @@ final class Glass: NSView { // holds the drawing layer
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store = UserDefaults.standard, pointer = Pointer(), volume = Volume(), tuning = Tuning(), win = Overlay(), stage = Stage()
     var glass: Glass!, item: NSStatusItem!, sent = NSPoint(x: -1e6, y: -1e6), link: CADisplayLink?, monitors: [Any] = [], activity: NSObjectProtocol?
+    let shortcuts = Shortcuts(); var custom: Customize?
     var slider: Slider?, pace: Slider?, term: DispatchSourceSignal?, guardian: Timer?, nap: Timer?, menuOpen = false
     let moves = [("Move", "move"), ("Left click", "left"), ("Right click", "right"), ("Middle click", "both"), ("Drag yarn", "drag"), ("Load", "load"), ("Scroll", "scroll"), ("Meow", "meow"), ("Purr", "gentle"), ("Fall over dizzy", "hard"), ("Sleep", "rest")]
     func on(_ k: String) -> Bool { store.bool(forKey: k) }
@@ -19,11 +20,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var speed: Double? { store.object(forKey: "speed") as? Double }
     var up: Double { ProcessInfo.processInfo.systemUptime }
     let env = ProcessInfo.processInfo.environment // see debug()
+    var cat: String { store.string(forKey: "cat") ?? "fluffy" }
+    /// ⌘⇧↑ and ⌘⇧↓: the same as moving the size slider.
+    func resize(by d: Double) {
+        let v = min(max(((store.double(forKey: sizeKey) + d) / 5).rounded() * 5, 30), 300); if menuOpen { slider?.set(v); return }
+        store.set(v, forKey: sizeKey); tune(); config()
+    }
     func tune() { tuning.size(!on("show") && store.double(forKey: "pointerSize") != 100 ? store.double(forKey: "pointerSize") : nil); tuning.speed(percent: speed) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         replaceOthers()
-        store.register(defaults: ["show": true, "size": 100.0, "pointerSize": 100.0, "coat": "black", "yarn": false, "sound": false, "hide": true, "spot": true])
+        store.register(defaults: ["show": true, "size": 100.0, "pointerSize": 100.0, "coat": "black", "yarn": false, "sound": false, "hide": true, "spot": true, "cat": "fluffy", "shapes": true, "keys": true])
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "The cat follows the pointer")
         glass = Glass(stage); win.contentView = glass; stage.over = { [weak self] in self?.win.ignoresMouseEvents = !$0 }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength); item.button?.image = catIcon(); item.button?.toolTip = "Cat Cursor"
@@ -36,6 +43,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] { nc.addObserver(self, selector: #selector(refresh), name: name, object: nil) }
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        shortcuts.pressed = { [weak self] up in self?.resize(by: up ? 10 : -10) }; shortcuts.set(on("keys"))
         refresh(); if !on("welcomed"), env["CATCURSOR_DEBUG"] == nil { greet(installed: Bundle.main.bundlePath.contains("/Applications/")) }; debug()
     }
     /// Opening the app again, say from Launchpad, shows its menu: there is no window or Dock icon to come back to.
@@ -51,7 +59,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !installed { // opened straight from the disk image or Downloads
             welcome = Welcome(title: "Move Cat Cursor to Applications", text: "Drag Cat Cursor into your Applications folder, then open it from there. That way it can start with your Mac.", choices: [.init(title: "Quit") { NSApp.terminate(nil) }, .init(title: "Use It Here") {}], done: gone)
         } else {
-            let seen = { [weak self] in self?.store.set(true, forKey: "welcomed"); gone() }, text = "Click the cat at the top right of your screen to change its size, colour and sounds. It needs no permissions."
+            let seen = { [weak self] in self?.store.set(true, forKey: "welcomed"); gone() }, text = "Click the cat at the top right of your screen to change its size, clothes, colors and sounds. It needs no permissions. ⌘⇧↑ and ⌘⇧↓ make the cat bigger and smaller."
             if SMAppService.mainApp.status == .enabled { welcome = Welcome(title: "Cat Cursor is in your menu bar", text: text + "\n\nIt already starts when you log in.", choices: [.init(title: "Got It") {}], done: seen) }
             else { welcome = Welcome(title: "Cat Cursor is in your menu bar", text: text + "\n\nShould it start by itself when you log in?", choices: [.init(title: "Start at Login") { [weak self] in self?.login() }, .init(title: "Not Now") {}], done: seen) }
         }
@@ -61,7 +69,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func config() {
         let s = win.screen ?? NSScreen.main, top = s.map { $0.frame.maxY - $0.visibleFrame.maxY } ?? 0
-        stage.config(.init(size: size / 100, coat: store.string(forKey: "coat") ?? "black", yarn: on("yarn"), sound: on("sound") && on("show"), smooth: on("smooth"), spot: on("spot") && on("hide"), top: top)); wake()
+        stage.config(.init(size: size / 100, look: Look(store), yarn: on("yarn"), sound: on("sound") && on("show"), smooth: on("smooth"), spot: on("spot") && on("hide"), top: top)); wake()
     }
     /// Puts everything back in place: after a change, waking up, or plugging in a screen.
     @objc func refresh() {
@@ -81,10 +89,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: cat or pointer: never both, never neither
     var looks = 0, away = false, over = false, hidingAt = -1.0, arrowAt = -1.0, failed = false
-    /// The cat stands in for the plain arrow only. Any other pointer (typing, links, resizing, waiting) shows as the Mac draws it.
+    /// The cat stands in for the arrow, and has poses for links, resizing and grabbing. Any other pointer (typing, waiting) shows as the Mac draws it.
     func look() {
         guard on("show"), env["CATCURSOR_FAKE"] == nil else { if on("show") { stage.appear(!away) }; return }
-        let a = pointer.isArrow; if !a { arrowAt = -1 } else if arrowAt < 0 { arrowAt = up; wake() }
+        let s = pointer.shape, a = s != nil && (s == .arrow || on("shapes")); if a, let s { stage.take(shape: s) }; if !a { arrowAt = -1 } else if arrowAt < 0 { arrowAt = up; wake() }
         let want = a && !over && (stage.here || up - arrowAt > 0.04); if a && !want && !over { wake() } // an arrow that only flashes by does not bring the cat out
         if !on("hide") { pointer.show(); stage.appear(want); return }
         guard want else { pointer.show(); hidingAt = -1; failed = false; stage.appear(false); return }
@@ -152,11 +160,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let s = NSMenuItem(); (s.view, slider) = panel(on("show") ? "Cat Size" : "Pointer Size", 30...300, store.double(forKey: sizeKey)) { [unowned self] v in store.set(v, forKey: sizeKey); tune(); config() }; m.addItem(s)
         let v = NSMenuItem(); (v.view, pace) = panel("Pointer Speed", 10...400, speed ?? tuning.ownPercent) { [unowned self] v in store.set(v, forKey: "speed"); tune() }; m.addItem(v)
         row("Reset Size and Speed", #selector(resetSize)); m.addItem(.separator())
-        row("Black Cat", #selector(coat), "black", store.string(forKey: "coat") != "orange"); row("Orange Striped Cat", #selector(coat), "orange", store.string(forKey: "coat") == "orange"); m.addItem(.separator())
+        for (t, id) in [("House Cat", "fluffy"), ("Persian Cat", "persian"), ("Classic Black", "black"), ("Classic Orange", "orange")] { row(t, #selector(coat), id, cat == id) }; let dress = NSMenu(), worn = Look(store).wear; for q in Wear.looks { row(q.name, #selector(outfit), q.name, q.wear == worn, dress) }; let dr = NSMenuItem(title: "Dress Up", action: nil, keyEquivalent: ""); dr.submenu = dress; m.addItem(dr); row("Customize…", #selector(customize)); m.addItem(.separator())
         let sub = NSMenu(); sub.autoenablesItems = false; for (t, id) in moves { row(id == "drag" && !on("yarn") ? "Stretch" : t, #selector(act(_:)), id, false, sub) }
         let i = NSMenuItem(title: "Make the Cat…", action: nil, keyEquivalent: ""); i.submenu = sub; i.isEnabled = on("show"); m.addItem(i); m.addItem(.separator())
-        row("Click Spot", #selector(flip), "spot", on("spot")); row("Ball", #selector(flip), "yarn", on("yarn")); row("Sound", #selector(flip), "sound", on("sound")); row("Extra Smooth (Uses More Power)", #selector(flip), "smooth", on("smooth")); row("Hide the Mac's Pointer", #selector(flip), "hide", on("hide"))
-        row("Start at Login", #selector(login), nil, SMAppService.mainApp.status == .enabled); m.addItem(.separator())
+        row("Poses for Links, Resizing and Grabbing", #selector(flip), "shapes", on("shapes")); row("Click Spot", #selector(flip), "spot", on("spot")); row("Ball", #selector(flip), "yarn", on("yarn")); row("Sound", #selector(flip), "sound", on("sound")); row("Extra Smooth (Uses More Power)", #selector(flip), "smooth", on("smooth")); row("Hide the Mac's Pointer", #selector(flip), "hide", on("hide"))
+        row("Resize with ⌘⇧↑ and ⌘⇧↓", #selector(flip), "keys", on("keys")); row("Start at Login", #selector(login), nil, SMAppService.mainApp.status == .enabled); m.addItem(.separator())
         let q = NSMenuItem(title: "Quit Cat Cursor", action: #selector(NSApplication.terminate), keyEquivalent: "q"); q.target = NSApp; m.addItem(q)
     }
     func panel(_ title: String, _ range: ClosedRange<Double>, _ value: Double, _ changed: @escaping (Double) -> Void) -> (NSView, Slider) {
@@ -167,27 +175,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.frame = .init(x: 14, y: 2, width: 222, height: 24); [t, text, s].forEach(v.addSubview); return (v, s)
     }
     @objc func resetSize() { store.set(100.0, forKey: sizeKey); store.removeObject(forKey: "speed"); tune(); config() }
-    @objc func flip(_ i: NSMenuItem) { let k = i.representedObject as! String; store.set(!on(k), forKey: k); refresh() }
-    @objc func coat(_ i: NSMenuItem) { store.set(i.representedObject, forKey: "coat"); config() }
+    @objc func flip(_ i: NSMenuItem) { let k = i.representedObject as! String; store.set(!on(k), forKey: k); if k == "keys" { shortcuts.set(on(k)) } else { refresh() } }
+    @objc func coat(_ i: NSMenuItem) { store.set(i.representedObject, forKey: "cat"); config(); custom?.reload() }
+    @objc func outfit(_ i: NSMenuItem) { Wear.put(on: i.representedObject as! String, store); config(); custom?.reload() }
+    @objc func customize() {
+        if custom == nil { custom = Customize(store) { [weak self] in self?.config() }; custom?.closed = { [weak self] in DispatchQueue.main.async { self?.custom = nil } } }; custom?.show()
+    }
     @objc func act(_ i: NSMenuItem) { stage.perform(i.representedObject as! String); wake() }
     @objc func login() {
         let s = SMAppService.mainApp
         do { if s.status == .enabled { try s.unregister() } else { try s.register() } } catch { let a = NSAlert(error: error); NSApp.activate(ignoringOtherApps: true); a.runModal() }
         if s.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
-    func catIcon() -> NSImage { // the site's logo in its own colours
-        let i = NSImage(size: .init(width: 20, height: 20), flipped: true) { _ in
-            let k: CGFloat = 20 / 61.4, p = NSBezierPath(); func q(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: (x - 1.57) * k, y: (y - 2.11) * k) }
-            p.move(to: q(9, 6)); p.curve(to: q(6, 8), controlPoint1: q(8, 5), controlPoint2: q(6, 6)); p.line(to: q(9, 41)); p.curve(to: q(27, 53), controlPoint1: q(10, 50), controlPoint2: q(18, 54)); p.line(to: q(38, 52))
-            p.curve(to: q(51, 60), controlPoint1: q(41, 56), controlPoint2: q(45, 60)); p.curve(to: q(58, 52), controlPoint1: q(56, 60), controlPoint2: q(60, 56)); p.curve(to: q(53, 52), controlPoint1: q(57, 50), controlPoint2: q(54, 50)); p.curve(to: q(47, 50), controlPoint1: q(52, 54), controlPoint2: q(49, 53))
-            p.curve(to: q(51, 33), controlPoint1: q(52, 45), controlPoint2: q(53, 39)); p.line(to: q(52, 17)); p.curve(to: q(47, 15), controlPoint1: q(52, 14), controlPoint2: q(49, 13)); p.line(to: q(37, 24)); p.curve(to: q(28, 24), controlPoint1: q(34, 23), controlPoint2: q(31, 23)); p.close(); p.lineJoinStyle = .round; p.lineWidth = 7 * k
-            NSColor(srgbRed: 0.965, green: 0.965, blue: 0.953, alpha: 1).set(); p.stroke()
-            NSColor(srgbRed: 0.02, green: 0.02, blue: 0.02, alpha: 1).setFill(); p.fill()
-            NSColor(srgbRed: 0.914, green: 0.71, blue: 0.227, alpha: 1).setStroke()
-            for (x, y) in [(CGFloat(21), CGFloat(37)), (37, 36)] { let c = q(x, y), r = 4.6 * k, e = NSBezierPath(ovalIn: .init(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)); e.lineWidth = 3.4 * k; e.stroke() }
-            return true
+    func catIcon() -> NSImage { // a cat's head with whiskers; the menu bar gives it its colour
+        let i = NSImage(size: .init(width: 22, height: 18), flipped: true) { _ in
+            func q(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: x, y: y) }; let p = NSBezierPath()
+            p.move(to: q(5.6, 1.6)); p.curve(to: q(9, 4.7), controlPoint1: q(6.4, 1.4), controlPoint2: q(8.2, 3.6)); p.curve(to: q(13, 4.7), controlPoint1: q(10.2, 4.3), controlPoint2: q(11.8, 4.3)); p.curve(to: q(16.4, 1.6), controlPoint1: q(13.8, 3.6), controlPoint2: q(15.6, 1.4))
+            p.curve(to: q(17.3, 9.8), controlPoint1: q(17.2, 1.8), controlPoint2: q(17.5, 7)); p.curve(to: q(11, 16.4), controlPoint1: q(17.1, 13.8), controlPoint2: q(14.4, 16.4)); p.curve(to: q(4.7, 9.8), controlPoint1: q(7.6, 16.4), controlPoint2: q(4.9, 13.8)); p.curve(to: q(5.6, 1.6), controlPoint1: q(4.5, 7), controlPoint2: q(4.8, 1.8)); p.close(); NSColor.black.setFill(); p.fill()
+            let w = NSBezierPath(); w.lineWidth = 0.9; w.lineCapStyle = .round; for s in [CGFloat(-1), 1] { for (a, b) in [(CGFloat(10.3), CGFloat(9.3)), (12.2, 12.8)] { w.move(to: q(11 + s * 7.2, a)); w.line(to: q(11 + s * 10.2, b)) } }; NSColor.black.setStroke(); w.stroke()
+            let c = NSGraphicsContext.current!; c.compositingOperation = .destinationOut // eyes and nose are holes
+            for s in [CGFloat(-1), 1] { NSBezierPath(ovalIn: .init(x: 11 + s * 2.9 - 1.25, y: 7.6, width: 2.5, height: 3)).fill() }; let n = NSBezierPath(); n.move(to: q(10.1, 11.9)); n.line(to: q(11.9, 11.9)); n.line(to: q(11, 12.9)); n.close(); n.fill(); return true
         }
-        i.isTemplate = false; return i
+        i.isTemplate = true; return i
     }
 
     func dragTest(_ size: Bool, _ from: Double, _ to: Double, _ d: String) {
@@ -225,10 +234,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
             let n = i; i += 1; let s = n < steps.count ? steps[n] : "-"
             if let c = ["S": slider, "V": pace][String(s.prefix(1))] { c?.set(Double(s.dropFirst())!) } else if s.hasPrefix("D") || s.hasPrefix("P") { let q = s.dropFirst().split(separator: ":").map { Double($0)! }; dragTest(s.hasPrefix("D"), q[0], q[1], d) } else if s == "RESET" { resetSize() } else if s.hasPrefix("+") { store.set(!on(String(s.dropFirst())), forKey: String(s.dropFirst())); refresh() } else if s == "GO" || s == "BACK" { away = s == "GO"; wake(); for k in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 + Double(k) * 0.04) { [self] in picture(d + "/\(s)\(k).png", small: true) } } } else if s.hasPrefix("HELLO") { greet(installed: s != "HELLO0"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in if let w = welcome?.win { picture(d + "/\(s).png", of: w) } } }
-            else if s.hasPrefix("BUTTON") { welcome?.buttons[Int(s.dropFirst(6))!].performClick(nil) } else if s == "LOGIN" { login() } else if s == "TRACE" { trace(d) } else if s == "REVEAL" { for k in 0..<70 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 0.08) { CGDisplayShowCursor(CGMainDisplayID()) } } } else if s != "-" { stage.perform(s); wake() }
+            else if s.hasPrefix("BUTTON") { welcome?.buttons[Int(s.dropFirst(6))!].performClick(nil) } else if s == "LOGIN" { login() } else if s.hasPrefix("CUSTOM") { customize(); if let n = Int(s.dropFirst(6)) { custom?.open(n / 10, n % 10) }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [self] in if let w = custom?.win { picture(d + "/\(s).png", of: w) } } } else if s == "MORE" || s == "LESS" { resize(by: s == "MORE" ? 10 : -10) } else if s.hasPrefix("ACT") { custom?.move(Int(s.dropFirst(3))!); DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [self] in if let w = custom?.win { picture(d + "/\(n)\(s).png", of: w) } } } else if s == "KNOCK" { stage.perform("hard"); wake() } else if s.hasPrefix("WEAR:") { Wear.put(on: String(s.dropFirst(5)), store); config() } else if s.hasPrefix("CAT:") { store.set(String(s.dropFirst(4)), forKey: "cat"); config() } else if s.hasPrefix("KIND") { stage.take(shape: [.arrow, .link, .openHand, .closedHand, .across, .upDown, .slope(.pi / 4), .slope(-.pi / 4)][Int(s.dropFirst(4))!]); wake() } else if s == "TRACE" { trace(d) } else if s == "REVEAL" { for k in 0..<70 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 0.08) { CGDisplayShowCursor(CGMainDisplayID()) } } } else if s != "-" { stage.perform(s); wake() }
             guard n <= steps.count || env["CATCURSOR_QUIET"] != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
-                let line = "\(n) \(s) \(sizeKey)=\(store.double(forKey: sizeKey)) pointerScale=\(tuning.scale) speeds=\(tuning.speeds) arrow=\(pointer.isArrow) visible=\(pointer.isVisible) covered=\(covered()) paused=\(link?.isPaused ?? true) login=\(SMAppService.mainApp.status == .enabled) welcomed=\(on("welcomed")) window=\(welcome != nil) \(stage.info)\n"
+                let line = "\(n) \(s) \(sizeKey)=\(store.double(forKey: sizeKey)) pointerScale=\(tuning.scale) speeds=\(tuning.speeds) arrow=\(pointer.isArrow) visible=\(pointer.isVisible) covered=\(covered()) paused=\(link?.isPaused ?? true) login=\(SMAppService.mainApp.status == .enabled) welcomed=\(on("welcomed")) window=\(welcome != nil) gpu=\(stage.gpu) \(stage.info)\n"
                 let u = URL(fileURLWithPath: d + "/log.txt"); if let h = try? FileHandle(forWritingTo: u) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!) } else { try? line.write(to: u, atomically: true, encoding: .utf8) }
                 if env["CATCURSOR_QUIET"] == nil { picture(d + "/\(n).png") }
             }

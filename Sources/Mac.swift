@@ -29,12 +29,25 @@ final class Pointer {
     func show() { if hidden { CGDisplayShowCursor(CGMainDisplayID()); hidden = false } }
 
     // What the pointer looks like right now, even while it is hidden
-    private var seen: Int32 = -1, arrow = true
-    var isArrow: Bool {
-        if let n = seed?() { if n == seen { return arrow }; seen = n }
-        guard let c = NSCursor.currentSystem else { return arrow }
-        let a = NSCursor.arrow; arrow = c.image.size == a.image.size && c.hotSpot == a.hotSpot; return arrow
+    private var seen: Int32 = -1, kind: Shape? = .arrow
+    /// The pointers the cat knows a pose for, told apart by their picture.
+    private lazy var known: [(Shape?, [Float], NSSize)] = {
+        var l: [(Shape?, NSCursor)] = [(.arrow, .arrow), (nil, .operationNotAllowed), (nil, .dragCopy), (nil, .dragLink), (nil, .contextualMenu), (nil, .iBeam), (nil, .crosshair), (.link, .pointingHand), (.openHand, .openHand), (.closedHand, .closedHand), (.across, .resizeLeftRight), (.across, .resizeLeft), (.across, .resizeRight), (.upDown, .resizeUpDown), (.upDown, .resizeUp), (.upDown, .resizeDown)]
+        let a = Double.pi / 4; for (s, n) in [(Shape.across, ["EastWest", "East", "West"]), (.upDown, ["NorthSouth", "North", "South"]), (.slope(a), ["NorthWestSouthEast", "NorthWest", "SouthEast"]), (.slope(-a), ["NorthEastSouthWest", "NorthEast", "SouthWest"])] { for m in n { let q = NSSelectorFromString("_windowResize\(m)Cursor"); if NSCursor.responds(to: q), let c = NSCursor.perform(q)?.takeUnretainedValue() as? NSCursor { l.append((s, c)) } } }
+        return l.map { ($0.0, Pointer.look($0.1.image), $0.1.image.size) }
+    }()
+    private static func look(_ i: NSImage) -> [Float] {
+        guard let g = i.cgImage(forProposedRect: nil, context: nil, hints: nil), let c = CGContext(data: nil, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        c.draw(g, in: CGRect(x: 0, y: 0, width: 24, height: 24)); let p = c.data!.assumingMemoryBound(to: UInt8.self); return (0..<2304).map { Float(p[$0]) / 255 }
     }
+    /// Nil: a pointer the cat leaves to the Mac, such as the one for text.
+    var shape: Shape? {
+        if let n = seed?() { if n == seen { return kind }; seen = n }; guard let c = NSCursor.currentSystem else { return kind }
+        let l = Pointer.look(c.image), a = NSCursor.arrow; var best: Float = 0.02, near = false; kind = nil; for k in known where k.1.count == l.count && abs(k.2.width - c.image.size.width) < 3 { let d = zip(k.1, l).reduce(Float(0)) { $0 + abs($1.0 - $1.1) } / 2304; if d < best { best = d; kind = k.0; near = true } }
+        if !near, c.image.size == a.image.size && c.hotSpot == a.hotSpot { kind = .arrow } // an arrow in colours of the user's own
+        return kind
+    }
+    var isArrow: Bool { shape == .arrow }
 }
 
 // MARK: - Size and speed of the Mac's own pointer

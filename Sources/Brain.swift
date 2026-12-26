@@ -4,6 +4,9 @@ import Foundation
 let ELEV = 22 * Double.pi / 180, SE = sin(ELEV), CE = cos(ELEV)
 private let DEPTH = pow(SE, 0.62), HERO = -Double.pi / 4
 
+/// What the Mac's pointer stands for at the moment, where the cat can stand in for it. Angles: which way the cat faces.
+enum Shape: Equatable { case arrow, link, openHand, closedHand, across, upDown, slope(Double) }
+
 enum Side { case left, right, both
     var clip: Clip { switch self { case .left: .pawLeft; case .right: .pawRight; case .both: .pawBoth } }
     var legs: [Int] { switch self { case .left: [0]; case .right: [1]; case .both: [0, 1] } }
@@ -81,6 +84,7 @@ final class Brain {
     }
     private static let walkG = gaitFacts(.walk, Clips.strideWalk), runG = gaitFacts(.run, Clips.strideRun)
     private static let spin = (Clip.loading.pose(0.02).spinner.phase - Clip.loading.pose(0).spinner.phase + 1).truncatingRemainder(dividingBy: 1) / 0.02 / Clip.loading.duration, spin0 = Clip.loading.pose(0).spinner.phase
+    private static let pawUp = 15.0
     private let HIT = Clips.HIT, D = Clips.reachZ + 1.8
 
     var onState: ((Clip, Clip) -> Void)?, onHit: ((Side, Double, Double) -> Void)?, onMeow: ((Double) -> Void)?
@@ -91,6 +95,7 @@ final class Brain {
     private var R = V2(), V = V2(), yaw = HERO, yawV = 0.0, turnSign = 0.0, want = HERO, Hp = V2(), dash: (v: Double, max: Double)?, pushed = 0.0, about = false, pushSide = 0.0, stroll: (to: Double, w: Double)?
     private var auto: (t: Double, dur: Double, r: Double, s: Double, yaw: Double, x: Double, z: Double, px: Double, py: Double)?, restNext: Clip?
     private var speed = 0.0, gait = Clip.idle, phase = 0.0, idleT = 0.0, slowT = 0.0, fastT = 0.0, satur = 0.0, hop = 0.0, leap = 0.0, still = 0.0, ax0 = 0.0, ay0 = 0.0, grace = 0.0
+    private var shape = Shape.arrow, mine = false, face: Double?, tall = 0.0, point = 0.0, poseT = 0.0 // see take(shape:)
     private var main = Main(.idle, 0), loading = false, loadUntil = 0.0, spinT = 0.0, spinA = 0.0, paw: Paw?, pawQ: [Side] = [], waiting: [Side]?, grip: Grip?
     private var cry: (t: Double, clock: Double, loud: Double, to: Double)?, wheel = (d: 0.0, dir: 1.0, rate: 0.0, until: -1e9, demo: -1e9)
     private var cur = [Double](repeating: 0, count: Pose.count), prv = [Double](repeating: 0, count: Pose.count), raw = [Double](repeating: 0, count: Pose.count), off = [Double](repeating: 0, count: Pose.count), vel = [Double](repeating: 0, count: Pose.count)
@@ -140,7 +145,7 @@ final class Brain {
     }
     func press(_ side: Side, _ x: Double, _ y: Double, _ t: Double) {
         pointerMove(x, y, t); auto = nil; restNext = nil; still = 0; anchorHere(); grace = 0
-        if main.name == .spinFall || grip?.on == true { return }
+        if main.name == .spinFall || grip?.on == true { return }; if shape == .upDown { return }
         if waiting != nil { waiting!.append(side); if waiting!.count > 3 { waiting!.removeFirst() }; return }
         if dash != nil { rouse(true); waiting = [side]; return }
         strike(side)
@@ -167,6 +172,21 @@ final class Brain {
         if c.t > Clips.meowDown { let v = Clips.meowAt(c.t); var a = 0.05, b = Clips.meowUp; for _ in 0..<12 { let m = (a + b) / 2; if Clips.meowAt(m) < v { a = m } else { b = m } }; c.t = a } else if c.t > Clips.meowUp { c.t = Clips.meowUp }
         cry = c
     }
+    /// Takes on the pose for a kind of pointer. Held up: a paw on a link. Both paws down: grabbing, or stretched out along the way a thing can be resized.
+    func take(shape s: Shape) {
+        guard s != shape else { return }; shape = s; poseT = 0; if mine { mine = false; drop() }
+        switch s { case .across: face = sin(yaw) >= 0 ? .pi / 2 : -.pi / 2; case .slope(let a): face = abs(wrap(a - yaw)) < .pi / 2 ? a : wrap(a + .pi); case .upDown: face = sin(yaw) >= 0 ? .pi / 5 : -.pi / 5; default: face = nil }
+        if s != .arrow { auto = nil; restNext = nil; stroll = nil; still = 0 }
+    }
+    private func holdShape(_ dt: Double) {
+        let free = main.name != .spinFall && main.name != .purr360 && main.name != .roll && !calmNow
+        if shape != .arrow { still = min(still, 0.05); if free && main.name != .idle && main.name != .wake { rouse(true) } }
+        let paws: Double? = shape == .openHand ? 7 : shape == .closedHand ? 0 : face != nil && shape != .upDown ? 0 : nil
+        if let h = paws, free { if grip == nil || grip!.on == false || mine && grip!.h != h { if paw == nil && waiting == nil { grab(height: h, dy: h * CE * scale); mine = true } } }
+        let k = 1 - exp(-dt / 0.075), f = free && main.name == .idle && paw == nil && grip == nil; poseT += dt
+        tall += ((f && shape == .upDown ? 1 : 0) - tall) * k; point += ((f && shape == .link ? 1 : 0) - point) * k; if tall < 0.003 { tall = 0 }; if point < 0.003 { point = 0 }
+    }
+    private var calmNow: Bool { loading || now < loadUntil }
     @discardableResult func grab(height: Double, dy: Double, until: Double = .infinity) -> Bool {
         if main.name == .spinFall { return false }
         auto = nil; stroll = nil; restNext = nil; waiting = nil; paw = nil; pawQ = []; grace = 0
@@ -219,12 +239,12 @@ final class Brain {
         if about && (ps < 70 || hold != 0 || dx * vp.x + dz * vp.z > 0.3 * D * hypot(vp.x, vp.z)) { about = false }
         let lead = mix(0.045, 0.115, ss(150, 420, ps)) * (1 - hold); var lx = vp.x * lead, lz = vp.z * lead; let ll = hypot(lx, lz), lm = 1.6 * D; if ll > lm { lx *= lm / ll; lz *= lm / ll }
         let ax = dx + lx, az = dz + lz
-        if let s = stroll { want = wrap(want + clamp(wrap(s.to - want), -s.w * h, s.w * h)) } else if about { want = atan2(vp.x, vp.z) } else if hold < 0.3 && hypot(ax, az) > mix(0.45, 0.2, ss(150, 420, ps)) * D { want = atan2(ax, az) }
+        if let s = stroll { want = wrap(want + clamp(wrap(s.to - want), -s.w * h, s.w * h)) } else if let face { want = face } else if about { want = atan2(vp.x, vp.z) } else if hold < 0.3 && hypot(ax, az) > mix(0.45, 0.2, ss(150, 420, ps)) * D { want = atan2(ax, az) }
         var e = wrap(want - yaw); if abs(e) > 2.6 && turnSign == 0 { turnSign = sin(yaw) > 0 ? -1 : 1 }
         if abs(e) > 2.4 && turnSign != 0 && sgn(e) != turnSign { e += TAU * turnSign } else { turnSign = abs(e) > 0.6 ? sgn(e) : 0 }
         let a = 21 * 21 * e - 2 * 21 * yawV; yawV = clamp(yawV + a * h, -17, 17); yaw = wrap(yaw + yawV * h)
         let ox = R.x, oz = R.z
-        if stroll != nil { let gx = H.x - D * sin(yaw) - R.x, gz = H.z - D * cos(yaw) - R.z, l = hypot(gx, gz), k = min(1, 700 * h / (l == 0 ? 1 : l)); R.x += gx * k; R.z += gz * k }
+        if stroll != nil || face != nil { let D = mix(self.D, 15, tall), gx = H.x - D * sin(yaw) - R.x, gz = H.z - D * cos(yaw) - R.z, l = hypot(gx, gz), k = min(1, (face != nil ? 60 + 22 * l : 700) * h / (l == 0 ? 1 : l)); R.x += gx * k; R.z += gz * k }
         else if d > D {
             let ex = d - D; var nx: Double
             if var q = dash { q.max = max(q.max, ex / 0.35); q.v = min(q.v + q.max / 0.07 * h, q.max, ex / 0.055 + 40); nx = max(0, ex - q.v * h); dash = nx < 5 ? nil : q } else { nx = min(ex * exp(-h / 0.026), 34) }
@@ -257,7 +277,7 @@ final class Brain {
         let need = max(grace, main.name == .sleep || main.name == .lieDown ? 5 : isRest(main.name) ? 3.5 : 2.5), stirred = moved > need
         if info.n != 0 && now - lastShakeT > 350 { info = .init() }
         if now - lastShakeT > 350 && now > coolUntil && !stationary(main.name) { armed = true; blockSoft = false }
-        if let g = grip { still = 0; if now > g.until { drop() } }
+        holdShape(dt); if let g = grip { still = 0; if now > g.until { drop() } }
         if let n = fired {
             fired = nil
             if !(n == .purr360 && main.name == .spinFall) {
@@ -292,7 +312,7 @@ final class Brain {
 
         let isLoad = loading || now < loadUntil, shaking = grip == nil && info.n >= 2 && !stationary(main.name) && auto == nil
         if var g = grip { g.off += ((g.on ? g.dy : 0) - g.off) * (1 - exp(-dt / 0.06)); grip = g }
-        let px = fx(px0), pz = fz(py0 + (grip?.off ?? 0)); var vp = V2(x: pv.x / scale, z: pv.y / (scale * SE)), T = V2(x: px, z: pz)
+        let px = fx(px0), pz = fz(py0 + (grip?.off ?? 0) + Brain.pawUp * CE * scale * point); var vp = V2(x: pv.x / scale, z: pv.y / (scale * SE)), T = V2(x: px, z: pz)
         if shaking {
             let hx = fx(info.x), hz = fz(info.y); if hold < 0.02 { holdX = hx; holdZ = hz }; holdX += (hx - holdX) * (1 - exp(-dt / 0.1)); holdZ += (hz - holdZ) * (1 - exp(-dt / 0.1))
             if hypot(px - holdX, pz - holdZ) > fx(info.len) * 1.25 + 40 { info = .init() }
@@ -359,8 +379,10 @@ final class Brain {
                 P.legBL.z -= 5 * k; P.legBR.z -= 5 * k
             }
         }
+        if tall > 0 { let S = Clips.tall(calm ? 0 : frac(poseT / 2.8)); P.flat { p in S.read { s in for i in 0..<Pose.count { let q = groupOf[i]; if q >= Group.pelvis && q <= Group.tail { p[i] = mix(p[i], s[i], tall) } } } } }
+        if point > 0 { let bob = calm ? 0 : 1.1 * sin(poseT * 3.2); P.legFL = Leg(x: mix(P.legFL.x, 0, point), y: mix(P.legFL.y, Brain.pawUp + bob, point), z: mix(P.legFL.z, Clips.reachZ - 4, point), curl: 0); P.chest.z += 3 * point; P.chest.y -= 1.5 * point; P.head.z += 2 * point; P.head.x -= 3 * point; P.pelvis.z -= 2 * point; P.legFR.z += 1 * point }
         if var c = cry { c.t += dt / 1.1; c.clock += dt; c.loud += (c.to - c.loud) * (1 - exp(-dt / 0.05)); still = min(still, 0.1); if c.t >= 1 || n == .spinFall { cry = nil } else { cry = c; Clips.scream(&P, Clips.meowAt(c.t), c.loud, calm ? 0 : c.clock) } }
-        let legHit = paw?.side.legs ?? ((grip?.g ?? 0) > 0.02 ? [0, 1] : [])
+        let legHit = paw?.side.legs ?? ((grip?.g ?? 0) > 0.02 ? [0, 1] : tall > 0.02 ? [0, 1] : point > 0.02 ? [0] : [])
 
         // blend from what was on screen
         let NN = Pose.count; P.read { p in for i in 0..<NN { raw[i] = p[i] } }
@@ -379,7 +401,7 @@ final class Brain {
         secondary(&P, dt, vp, px, pz); hop = max(0, hop - dt / 0.3)
         let lift = calm ? 0 : leap + 11 * sin(.pi * hop) + 4.5 * ss(9, 15, abs(yawV)) * (n == .idle ? 1 : 0); if lift > 0 { P.root.y += lift; P.shadow.scale *= 1 - 0.012 * lift; P.shadow.alpha *= 1 - 0.015 * lift }
         placeFeet(&P, dt, n, legHit, lift); P.root.yaw += yaw
-        let s: Clip = n == .spinFall ? n : paw != nil ? paw!.side.clip : grip?.on == true ? .stretch : cry != nil ? .meow : n == .purr360 || n == .roll ? n : isLoad ? .loading : n == .idle ? (stroll != nil ? .walk : gait) : n
+        let s: Clip = n == .spinFall ? n : paw != nil ? paw!.side.clip : grip?.on == true && !mine ? .stretch : cry != nil ? .meow : n == .purr360 || n == .roll ? n : isLoad ? .loading : n == .idle ? (stroll != nil ? .walk : gait) : n
         let o = Out(pose: P, x: sx(R.x), y: sy(R.z), scale: scale, hx: px0, hy: py0, grip: grip.flatMap { $0.g > 0.02 ? (sx($0.x), sy($0.z), $0.g) : nil }, away: hypot(sx(R.x + D * sin(yaw)) - px0, sy(R.z + D * cos(yaw)) - py0)); out = o
         if s != state { let prev = state; state = s; onState?(s, prev) }
         if let p = paw, p.now { p.now = false; onHit?(p.side, px0, py0) }
@@ -440,6 +462,8 @@ final class Brain {
             if var g = grip, paw == nil, legHit.contains(l) {
                 var ex = Hp.x - (R.x + D * si), ez = Hp.z - (R.z + D * cc); let el = hypot(ex, ez); if el > 26 { ex *= 26 / el; ez *= 26 / el }
                 g.x = R.x + D * si + ex; g.z = R.z + D * cc + ez; x += ex * g.g; z += ez * g.g; P.chest.x += (ex * cc - ez * si) * 0.15 * g.g; P.chest.z += (ex * si + ez * cc) * 0.15 * g.g; grip = g
+            } else if point > 0, tall == 0, paw == nil, legHit.contains(l) {
+                var ex = Hp.x - (R.x + D * si), ez = Hp.z - (R.z + D * cc); let el = hypot(ex, ez); if el > 26 { ex *= 26 / el; ez *= 26 / el }; x += ex * point; z += ez * point
             } else if let paw, legHit.contains(l) {
                 let hp = paw.side.clip.pose(HIT, yaw)[leg: l], rx = legHit.count > 1 ? 0 : hp.x, rz = hp.z + 1.8, part = 0.25 / Double(legHit.count), w = ss(0.12, HIT, paw.t) * (1 - ss(0.56, 0.86, paw.t)), hx = paw.hit ? paw.hx : Hp.x, hz = paw.hit ? paw.hz : Hp.z
                 var ex = hx - (R.x + rx * cc + rz * si), ez = hz - (R.z - rx * si + rz * cc); let el = hypot(ex, ez); if el > 26 { ex *= 26 / el; ez *= 26 / el }

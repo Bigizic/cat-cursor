@@ -322,6 +322,13 @@ enum Clips {
         $0.legFL = Leg(x: 7, y: 3, z: 6, curl: 1); $0.legFR = Leg(x: -7, y: 3, z: 6, curl: 1); $0.legBL = Leg(x: 9, y: 2, z: -2, curl: 1); $0.legBR = Leg(x: -9, y: 2, z: -2, curl: 1)
         $0.tail.lift = -115 * DEG; $0.tail.curlUp = -120 * DEG; $0.tail.ground = 0
     }
+    /// Up on the hind legs, front paws stretched high: for resizing up and down.
+    static func tall(_ t: Double) -> Pose {
+        var p = idle0; let br = 0.5 - 0.5 * c1(2 * t), pull = 0.5 - 0.5 * c1(t)
+        p.pelvis = Torso(x: 0, y: 24 + pull, z: -6); p.chest = Torso(x: 0, y: 49 + 2 * pull + 0.6 * br, z: 3); p.head = Head(x: 0, y: 72 + 2 * pull + 0.8 * br, z: 9, pitch: -10 * DEG, roll: 3 * DEG * s1(t))
+        p.legFL = Leg(x: 12, y: 79 + 5 * pull, z: 15); p.legFR = Leg(x: -12, y: 79 + 5 * pull, z: 15); p.legBL = Leg(x: 10, z: -4); p.legBR = Leg(x: -10, z: -4)
+        p.tail.lift = 12 * DEG; p.tail.curlUp = 60 * DEG; p.tail.side = 14 * DEG * s1(t); p.tail.curlSide = 34 * DEG * s1(t - 0.14); return p
+    }
     static func roll(_ t: Double) -> Pose {
         var p = BALL; let a = TAU * t; p.root.pitch = a; let under = pow(0.5 + 0.5 * c1(a - 130 * DEG), 1.5)
         p.earL.pitch = (10 + 85 * under) * DEG; p.earR.pitch = p.earL.pitch; p.root.y = 2 * under; p.shadow.scale = 1 - 0.06 * under

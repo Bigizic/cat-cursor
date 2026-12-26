@@ -15,7 +15,13 @@ struct P2 { var x, y: Double, depth = 0.0; var cg: CGPoint { CGPoint(x: x, y: y)
 @inline(__always) func project(_ p: V) -> P2 { P2(x: p.x, y: p.z * SE - p.y * CE, depth: p.z * CE + p.y * SE) }
 func rgb(_ hex: UInt32, _ a: Double = 1) -> CGColor { CGColor(srgbRed: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255, alpha: a) }
 
-struct Coat {
+struct Coat: Equatable {
+    static func == (a: Coat, b: Coat) -> Bool { a.fur == b.fur && a.eye == b.eye && a.stripe == b.stripe && a.spin.1 == b.spin.1 }
+    /// The same cat in other colours.
+    func dyed(_ f: UInt32?, _ e: UInt32?) -> Coat {
+        func k(_ h: UInt32, _ m: Double, _ add: Double) -> CGColor { func c(_ s: UInt32) -> Double { clamp(Double(h >> s & 255) / 255 * m + add) }; return CGColor(srgbRed: c(16), green: c(8), blue: c(0), alpha: 1) }
+        return Coat(fur: f.map { rgb($0) } ?? fur, rim: f.map { ($0 >> 16 & 255) + ($0 >> 8 & 255) + ($0 & 255) > 200 ? k($0, 0.62, 0) : k($0, 1, 0.23) } ?? rim, eye: e.map { rgb($0) } ?? eye, lid: stripe == nil ? e.map { rgb($0) } ?? lid : lid, mouth: mouth, pupil: pupil, stripe: stripe == nil ? nil : f.map { k($0, 0.76, 0) } ?? stripe, spin: spin)
+    }
     let fur, rim, eye, lid, mouth: CGColor, pupil: CGColor?, stripe: CGColor?, spin: (V, V)
     static let black = Coat(fur: rgb(0x050505), rim: rgb(0x414141), eye: rgb(0xEAB73C), lid: rgb(0xEAB73C), mouth: rgb(0xA32A38), pupil: nil, stripe: nil, spin: (V(255, 255, 255), V(62, 62, 62)))
     static let orange = Coat(fur: rgb(0xEE8E35), rim: rgb(0xB4520F), eye: rgb(0xFFF3D6), lid: rgb(0x4A1F06), mouth: rgb(0x6B1420), pupil: rgb(0x1D0D04), stripe: rgb(0xC55F14), spin: (V(255, 255, 255), V(190, 92, 20)))
@@ -40,7 +46,7 @@ private let NDIR = 48, MAXN = 150, FAR: Float = 30, PAD = 7.0
 private let EARL = 7, EARR = 8, SKULL = 6, TAIL = 5
 
 final class Rig {
-    var coat = Coat.black
+    var coat = Coat.black, border = Border(style: 1), dizzy = "stars"
     private struct Chain { var part, a, b, rim: Int }
     private static func mem<T>(_ n: Int, _ v: T) -> UnsafeMutablePointer<T> { let p = UnsafeMutablePointer<T>.allocate(capacity: n); p.initialize(repeating: v, count: n); return p }
     private let cu = mem(MAXN, 0.0), cv = mem(MAXN, 0.0), cw = mem(MAXN, 0.0), wy = mem(MAXN, 0.0), R2 = mem(MAXN, 0.0), rad = mem(MAXN, 0.0), quu = mem(MAXN, 0.0), quv = mem(MAXN, 0.0), qvv = mem(MAXN, 0.0)
@@ -422,12 +428,21 @@ final class Rig {
         }
         ctx.setAlpha(1)
     }
+    /// A little bird on the wing, flying round a dizzy head.
+    private func bird(_ c: CGContext, _ p: P2, dir: Double, flap: Double, size: Double, alpha: Double, _ i: Int) {
+        let body = [rgb(0xFFD23F), rgb(0x5BC0F8), rgb(0xFF8FA3), rgb(0x8FDB7A)][i % 4], ink = rgb(0x2B2118); c.saveGState(); c.setAlpha(alpha); c.translateBy(x: p.x, y: p.y); c.scaleBy(x: dir * size * 1.25, y: size * 1.25); func e(_ x: Double, _ y: Double, _ a: Double, _ b: Double) -> CGPath { CGPath(ellipseIn: CGRect(x: x - a, y: y - b, width: 2 * a, height: 2 * b), transform: nil) }
+        func poly(_ l: [(Double, Double)]) -> CGPath { let q = CGMutablePath(); q.addLines(between: l.map { CGPoint(x: $0.0, y: $0.1) }); q.closeSubpath(); return q }; let tail = poly([(-3.5, -0.3), (-7.4, -2.6), (-7.0, 1.2)]), beak = poly([(5.6, -2.8), (8.3, -1.7), (5.6, -0.9)]), wing = poly([(-2, -0.6), (1.6, -0.6), (-2.4, -1 - 6 * flap)])
+        c.setStrokeColor(rgb(0xF6F6F3)); c.setLineWidth(2.4); for q in [tail, beak, e(0, 0, 4.6, 3.3), e(3.6, -2.2, 2.7, 2.6), wing] { c.addPath(q); c.strokePath() }
+        c.setFillColor(body); for q in [tail, e(0, 0, 4.6, 3.3), e(3.6, -2.2, 2.7, 2.6)] { c.addPath(q); c.fillPath() }; c.setFillColor(rgb(0xF28A1E)); c.addPath(beak); c.fillPath(); c.setFillColor(rgb(0xFFFFFF, 0.55)); c.addPath(e(0.6, 1.3, 2.8, 1.6)); c.fillPath(); c.setFillColor(body); c.addPath(wing); c.fillPath(); c.setStrokeColor(rgb(0x2B2118, 0.45)); c.setLineWidth(0.5); c.addPath(wing); c.strokePath(); c.setFillColor(ink); c.addPath(e(4.3, -2.7, 0.65, 0.75)); c.fillPath(); c.restoreGState()
+    }
     private func drawFx(_ ctx: CGContext, _ pose: Pose, _ k: Skeleton, front: Bool, view: CGRect?) {
         let f = pose.fx; if max(f.zzz, f.hearts, f.stars, max(f.impactL, f.impactR, f.purr, f.meow)) <= 0.01 { return }
         let ph = frac(f.phase), h = project(k.head), sticker = rgb(0xF6F6F3), amber = rgb(0xEAB73C); ctx.saveGState(); ctx.setLineJoin(.round); ctx.setLineCap(.round); defer { ctx.restoreGState() }
         if f.stars > 0.01 {
-            let R = 24 * (0.7 + 0.3 * f.stars), L = (0..<5).map { i -> V in let a = (Double(i) / 5 + ph) * TAU; return V(k.head.x + cos(a) * R, k.head.y + 40 + 1.5 * sin(a * 2), k.head.z + sin(a) * R) }.sorted { $0.z < $1.z }
-            for p in L where (p.z < k.head.z) != front {
+            let R = 24 * (0.7 + 0.3 * f.stars), birds = dizzy != "stars", L = (0..<(dizzy == "birds" ? 4 : dizzy == "both" ? 6 : 5)).map { i -> V in let n = dizzy == "birds" ? 4.0 : dizzy == "both" ? 6 : 5, a = (Double(i) / n + ph) * TAU; return V(cos(a) * R, 40 + 1.5 * sin(a * 2), sin(a) * R) }.enumerated().sorted { $0.element.z < $1.element.z }
+            for (i, q0) in L where (q0.z < 0) != front && birds && (dizzy == "birds" || i % 2 == 0) { let r = R * 1.18 / R; bird(ctx, project(k.head + V(q0.x * r, q0.y + 2 + 2 * sin(Double(i) * 2 + ph * TAU * 2), q0.z * r)), dir: q0.z > 0 ? -1 : 1, flap: sin(ph * TAU * 9 + Double(i) * 1.7), size: mix(0.4, 1, f.stars) * (0.92 + 0.12 * q0.z / R), alpha: clamp(f.stars * 1.5), i) }
+            let S = (0..<5).map { i -> V in let a = (Double(i) / 5 + ph) * TAU; return V(k.head.x + cos(a) * R, k.head.y + 40 + 1.5 * sin(a * 2), k.head.z + sin(a) * R) }.enumerated().filter { dizzy == "stars" || dizzy == "both" && $0.offset % 2 == 1 }.map(\.element).sorted { $0.z < $1.z }
+            for p in S where (p.z < k.head.z) != front {
                 let q = project(p), r = 4.1 * (0.85 + 0.15 * (p.z - k.head.z) / R) * mix(0.4, 1, f.stars), s = CGMutablePath(); s.addLines(between: (0..<10).map { let a = -Double.pi / 2 + Double($0) * .pi / 5, m = $0 & 1 == 1 ? r * 0.52 : r; return CGPoint(x: q.x + cos(a) * m, y: q.y + sin(a) * m) }); s.closeSubpath()
                 ctx.setAlpha(clamp(f.stars * 1.5)); ctx.setStrokeColor(sticker); ctx.setLineWidth(2.6); ctx.addPath(s); ctx.strokePath(); ctx.setFillColor(amber); ctx.addPath(s); ctx.fillPath()
             }
@@ -453,12 +468,19 @@ final class Rig {
         } }
     }
 
+    /// Only what floats around the cat: hearts, stars, the speech bubble, the ring of dots while it waits. The furry cats borrow these.
+    func extras(_ ctx: CGContext, _ pose: Pose, x: Double, y: Double, scale: Double, view: CGRect, spinner: Bool) {
+        let k = solve(pose); ctx.saveGState(); ctx.translateBy(x: x, y: y); ctx.scaleBy(x: scale, y: scale); defer { ctx.restoreGState() }; for f in [false, true] { drawFx(ctx, pose, k, front: f, view: CGRect(x: (view.minX - x) / scale, y: (view.minY - y) / scale, width: view.width / scale, height: view.height / scale)) }
+        let al = spinner ? clamp(pose.spinner.alpha) : 0; if al > 0.01 { let h = project(k.head), lead = frac(pose.spinner.phase); for i in 0..<8 { let a = Double(i) / 8 * TAU, g = smooth(frac(lead - Double(i) / 8), 0.12, 0.98), q = CGRect(x: h.x + sin(a) * 9 - 2, y: h.y - 40 - cos(a) * 9 - 2, width: 4, height: 4); ctx.setFillColor(rgb(0xFFFFFF, al * mix(1, 0.25, g))); ctx.setShadow(offset: .zero, blur: 3, color: rgb(0, 0.7 * al)); ctx.fillEllipse(in: q) } }
+    }
+    static func hasExtras(_ p: Pose, spinner: Bool) -> Bool { let f = p.fx; return max(f.zzz, f.hearts, f.stars, max(f.impactL, f.impactR, max(f.purr, f.meow, spinner ? p.spinner.alpha : 0))) > 0.01 }
+
     /// Paints one pose at a point of a context whose y axis points down. `density` = pixels per point.
-    func draw(_ ctx: CGContext, _ pose: Pose, x: Double, y: Double, scale: Double, density: Double, view: CGRect? = nil) {
+    func draw(_ ctx: CGContext, _ pose: Pose, x: Double, y: Double, scale: Double, density: Double, view: CGRect? = nil, extras: Bool = true) {
         let px = scale * density, hi = px > 3, k = solve(pose); build(k, pose, false); ctx.saveGState(); ctx.translateBy(x: x, y: y); ctx.scaleBy(x: scale, y: scale)
-        drawShadow(ctx, pose, hi, px); drawFx(ctx, pose, k, front: false, view: nil); if hi { build(k, pose, true) }; let step = hi ? 1 : 2; supports(step); skin(px, step, k, pose)
-        ctx.setFillColor(rgb(0xF6F6F3)); ctx.addPath(curves(trace(sum, 3.1, 6, all))); ctx.fillPath(); let fur = curves(trace(sum, 0, 1, all)); ctx.setFillColor(coat.fur); ctx.addPath(fur); ctx.fillPath()
+        drawShadow(ctx, pose, hi, px); if extras { drawFx(ctx, pose, k, front: false, view: nil) }; if hi { build(k, pose, true) }; let step = hi ? 1 : 2; supports(step); skin(px, step, k, pose)
+        if border.style == 1 { ctx.setFillColor(border.color.map { rgb($0) } ?? rgb(0xF6F6F3)); ctx.addPath(curves(trace(sum, Float(clamp(3.1 * border.size, 0.4, 6.4)), 6, all))); ctx.fillPath() }; let fur = curves(trace(sum, 0, 1, all)); ctx.setFillColor(coat.fur); ctx.addPath(fur); ctx.fillPath()
         if coat.stripe != nil { ctx.saveGState(); ctx.addPath(fur); ctx.clip(); drawStripes(ctx, k, pose, hi); ctx.restoreGState() }
-        drawFace(ctx, k, pose, px, hi); drawRims(ctx, px, k); drawFx(ctx, pose, k, front: true, view: view.map { CGRect(x: ($0.minX - x) / scale, y: ($0.minY - y) / scale, width: $0.width / scale, height: $0.height / scale) }); ctx.restoreGState()
+        drawFace(ctx, k, pose, px, hi); drawRims(ctx, px, k); if extras { drawFx(ctx, pose, k, front: true, view: view.map { CGRect(x: ($0.minX - x) / scale, y: ($0.minY - y) / scale, width: $0.width / scale, height: $0.height / scale) }) }; ctx.restoreGState()
     }
 }

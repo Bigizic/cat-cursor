@@ -10,7 +10,7 @@ cat > "$A/Contents/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.catcursor</string><key>CFBundleName</key><string>Cat Cursor</string><key>CFBundleExecutable</key><string>CatCursor</string>
 <key>CFBundleIconFile</key><string>AppIcon</string><key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>2.1</string><key>CFBundleVersion</key><string>3</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>3.0</string><key>CFBundleVersion</key><string>4</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P

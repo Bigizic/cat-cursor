@@ -2,9 +2,13 @@
 
 A cat that replaces the arrow pointer on a Mac. It lives in the menu bar and is written entirely in Swift.
 
-- The cat stands in for the plain arrow only. Typing, link and other pointers show as normal, and the cat vanishes and reappears with a puff.
+- Four cats: a furry black House Cat, a white blue-eyed Persian, and the flat Classic Black and Classic Orange. The fur is grown live on the graphics chip and moves with the cat.
+- The cat stands in for the arrow, and has its own poses for links, resizing and grabbing. Typing and every other pointer show as normal, and the cat vanishes and reappears with a puff.
+- Customize gives every cat its own fur and eye colours, a border (none, line or glow, any colour, thin to thick), whole outfits, and single hats, glasses, collars, clothes, capes and wings, each in any colour.
+- Shake the pointer hard or click seven times quickly and the cat falls over with stars and birds round its head.
+- ⌘⇧↑ and ⌘⇧↓ make the cat bigger and smaller. While this is on, those keys do not reach other apps; the menu can turn it off.
 - A small dot marks the exact click point.
-- The menu has cat size, pointer speed, two coats, a ball of yarn, sounds (off by default) and Start at Login.
+- The menu has the four cats, Dress Up, Customize, cat size, pointer speed, a ball of yarn, sounds (off by default) and Start at Login.
 
 ## Install
 
